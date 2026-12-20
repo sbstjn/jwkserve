@@ -1,12 +1,12 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::{Args, ValueEnum};
 
 use crate::{
     errors::JWKServeError,
-    key::{EcdsaPrivateKey, RsaPrivateKey},
+    key::{EcdsaPrivateKey, Ed25519PrivateKey, KeyError, RsaPrivateKey},
 };
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -24,7 +24,7 @@ pub enum KeyFormat {
 
 #[derive(Args)]
 pub struct ArgsShow {
-    /// Path to PEM-encoded RSA or ECDSA private key file
+    /// Path to PEM-encoded RSA, ECDSA, or Ed25519 private key file
     #[arg(short, long = "key", value_name = "FILE")]
     pub key_file: PathBuf,
 
@@ -37,88 +37,48 @@ pub struct ArgsShow {
     pub format: KeyFormat,
 }
 
+/// Load a key of any supported type and export it as PEM and DER
+fn export_key(path: &Path, public: bool) -> Result<(String, Vec<u8>), KeyError> {
+    /// Export the requested half of the key (helper macro to eliminate duplication)
+    macro_rules! export {
+        ($key:expr) => {
+            if public {
+                Ok(($key.to_public_pem()?, $key.to_public_der()?))
+            } else {
+                Ok(($key.to_pem()?, $key.to_der()?))
+            }
+        };
+    }
+
+    if let Ok(key) = RsaPrivateKey::from_pem_file(path) {
+        export!(key)
+    } else if let Ok(key) = EcdsaPrivateKey::from_pem_file(path) {
+        export!(key)
+    } else if let Ok(key) = Ed25519PrivateKey::from_pem_file(path) {
+        export!(key)
+    } else {
+        Err(KeyError::FailedToDecode {
+            key_type: "RSA, ECDSA, or Ed25519".to_string(),
+        })
+    }
+}
+
 pub async fn handle_show(args: &ArgsShow) -> color_eyre::Result<()> {
+    let (pem, der) = export_key(&args.key_file, args.public).map_err(JWKServeError::KeyError)?;
+
     match args.format {
-        KeyFormat::Pem => {
-            let output = if let Ok(key) = RsaPrivateKey::from_pem_file(&args.key_file) {
-                if args.public {
-                    key.to_public_pem().map_err(JWKServeError::KeyError)?
-                } else {
-                    key.to_pem().map_err(JWKServeError::KeyError)?
-                }
-            } else if let Ok(key) = EcdsaPrivateKey::from_pem_file(&args.key_file) {
-                if args.public {
-                    key.to_public_pem().map_err(JWKServeError::KeyError)?
-                } else {
-                    key.to_pem().map_err(JWKServeError::KeyError)?
-                }
-            } else {
-                return Err(
-                    JWKServeError::KeyError(crate::key::KeyError::FailedToDecode {
-                        key_type: "RSA or ECDSA".to_string(),
-                    })
-                    .into(),
-                );
-            };
-
-            println!("{output}");
-        }
+        KeyFormat::Pem => println!("{pem}"),
+        // Output raw binary DER (use with redirection: > file.der)
         KeyFormat::Der => {
-            let der_bytes = if let Ok(key) = RsaPrivateKey::from_pem_file(&args.key_file) {
-                if args.public {
-                    key.to_public_der().map_err(JWKServeError::KeyError)?
-                } else {
-                    key.to_der().map_err(JWKServeError::KeyError)?
-                }
-            } else if let Ok(key) = EcdsaPrivateKey::from_pem_file(&args.key_file) {
-                if args.public {
-                    key.to_public_der().map_err(JWKServeError::KeyError)?
-                } else {
-                    key.to_der().map_err(JWKServeError::KeyError)?
-                }
-            } else {
-                return Err(
-                    JWKServeError::KeyError(crate::key::KeyError::FailedToDecode {
-                        key_type: "RSA or ECDSA".to_string(),
-                    })
-                    .into(),
-                );
-            };
-
-            // Output raw binary DER (use with redirection: > file.der)
             std::io::stdout()
-                .write_all(&der_bytes)
+                .write_all(&der)
                 .map_err(|e| JWKServeError::IoError {
                     path: PathBuf::from("<stdout>"),
                     source: e,
                 })?;
         }
-        KeyFormat::DerBase64 => {
-            let der_bytes = if let Ok(key) = RsaPrivateKey::from_pem_file(&args.key_file) {
-                if args.public {
-                    key.to_public_der().map_err(JWKServeError::KeyError)?
-                } else {
-                    key.to_der().map_err(JWKServeError::KeyError)?
-                }
-            } else if let Ok(key) = EcdsaPrivateKey::from_pem_file(&args.key_file) {
-                if args.public {
-                    key.to_public_der().map_err(JWKServeError::KeyError)?
-                } else {
-                    key.to_der().map_err(JWKServeError::KeyError)?
-                }
-            } else {
-                return Err(
-                    JWKServeError::KeyError(crate::key::KeyError::FailedToDecode {
-                        key_type: "RSA or ECDSA".to_string(),
-                    })
-                    .into(),
-                );
-            };
-
-            // Base64-encode DER for safe terminal output
-            let base64_der = STANDARD.encode(&der_bytes);
-            println!("{base64_der}");
-        }
+        // Base64-encode DER for safe terminal output
+        KeyFormat::DerBase64 => println!("{}", STANDARD.encode(&der)),
     }
 
     Ok(())

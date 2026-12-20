@@ -5,7 +5,7 @@ use clap::{Args, ValueEnum};
 use crate::{
     commands::show_output_or_save,
     errors::JWKServeError,
-    key::{EcdsaCurve, RsaPrivateKey},
+    key::{EcdsaCurve, Ed25519PrivateKey, RsaPrivateKey},
 };
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -14,6 +14,8 @@ pub enum KeygenType {
     Rsa,
     #[value(name = "ecdsa")]
     Ecdsa,
+    #[value(name = "ed25519")]
+    Ed25519,
 }
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -48,7 +50,7 @@ impl From<KeygenCurve> for EcdsaCurve {
 
 #[derive(Args)]
 pub struct ArgsKeygen {
-    /// Key type (RSA or ECDSA)
+    /// Key type (RSA, ECDSA, or Ed25519)
     #[arg(short = 't', long = "type", default_value = "rsa", value_name = "TYPE")]
     pub key_type: KeygenType,
 
@@ -114,7 +116,38 @@ pub fn handle_keygen(args: &ArgsKeygen) -> color_eyre::Result<()> {
 
             show_output_or_save(args.output.as_ref(), &output)?;
         }
+        KeygenType::Ed25519 => {
+            if args.size.is_some() || args.curve.is_some() {
+                return Err(color_eyre::eyre::eyre!(
+                    "Ed25519 key generation does not accept --size or --curve parameters"
+                ));
+            }
+
+            let key = Ed25519PrivateKey::generate().map_err(JWKServeError::KeyError)?;
+            let output = key.to_pem().map_err(JWKServeError::KeyError)?;
+
+            show_output_or_save(args.output.as_ref(), &output)?;
+        }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ed25519_rejects_size_and_curve() {
+        let args = |size, curve| ArgsKeygen {
+            key_type: KeygenType::Ed25519,
+            size,
+            curve,
+            output: None,
+        };
+
+        assert!(handle_keygen(&args(None, None)).is_ok());
+        assert!(handle_keygen(&args(Some(KeygenSize::Rsa2048), None)).is_err());
+        assert!(handle_keygen(&args(None, Some(KeygenCurve::P256))).is_err());
+    }
 }

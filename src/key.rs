@@ -1,5 +1,11 @@
 use std::path::Path;
+use std::sync::Arc;
 
+use aws_lc_rs::{
+    encoding::{AsDer, PublicKeyX509Der},
+    signature::{Ed25519KeyPair, KeyPair},
+};
+use der::{Document, SecretDocument};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use p256::ecdsa::SigningKey as P256SigningKey;
 use p384::ecdsa::SigningKey as P384SigningKey;
@@ -566,9 +572,163 @@ impl EcdsaPrivateKey {
     }
 }
 
+/// PEM label of unencrypted PKCS#8 private keys
+const PEM_LABEL_PRIVATE: &str = "PRIVATE KEY";
+
+/// PEM label of SubjectPublicKeyInfo public keys
+const PEM_LABEL_PUBLIC: &str = "PUBLIC KEY";
+
+#[derive(Clone, Debug)]
+pub struct Ed25519PrivateKey {
+    inner: Arc<Ed25519KeyPair>,
+    pem_cache: String,
+}
+
+impl Ed25519PrivateKey {
+    fn encode_error() -> KeyError {
+        KeyError::FailedToEncode {
+            key_type: "Ed25519".to_string(),
+        }
+    }
+
+    fn decode_error() -> KeyError {
+        KeyError::FailedToDecode {
+            key_type: "Ed25519".to_string(),
+        }
+    }
+
+    pub fn generate() -> Result<Self, KeyError> {
+        let inner = Ed25519KeyPair::generate().map_err(|_| KeyError::FailedToGenerate {
+            key_type: "Ed25519".to_string(),
+        })?;
+
+        // PKCS#8 v1 is the format OpenSSL writes and the widest supported one
+        let der = inner.to_pkcs8v1().map_err(|_| Self::encode_error())?;
+        let pem_cache = SecretDocument::try_from(der.as_ref())
+            .and_then(|document| document.to_pem(PEM_LABEL_PRIVATE, der::pem::LineEnding::LF))
+            .map_err(|_| Self::encode_error())?
+            .to_string();
+
+        Ok(Self {
+            inner: Arc::new(inner),
+            pem_cache,
+        })
+    }
+
+    pub fn from_pem(pem: &str) -> Result<Self, KeyError> {
+        validate_pem_size(pem)?;
+
+        let (label, document) = SecretDocument::from_pem(pem).map_err(|_| Self::decode_error())?;
+        if label != PEM_LABEL_PRIVATE {
+            return Err(Self::decode_error());
+        }
+
+        // "Unchecked" only concerns the public key, which PKCS#8 v1 does not contain
+        let inner = Ed25519KeyPair::from_pkcs8_maybe_unchecked(document.as_bytes())
+            .map_err(|_| Self::decode_error())?;
+
+        Ok(Self {
+            inner: Arc::new(inner),
+            pem_cache: pem.to_string(),
+        })
+    }
+
+    pub fn from_pem_file(path: &Path) -> Result<Self, KeyError> {
+        validate_file_size(path)?;
+
+        let pem = std::fs::read_to_string(path).map_err(|e| KeyError::FailedToReadFile {
+            path: path.to_string_lossy().to_string(),
+            source: e,
+        })?;
+
+        Self::from_pem(&pem)
+    }
+
+    pub fn to_pem(&self) -> Result<String, KeyError> {
+        Ok(self.pem_cache.clone())
+    }
+
+    pub fn to_public_pem(&self) -> Result<String, KeyError> {
+        Document::try_from(self.to_public_der()?)
+            .and_then(|document| document.to_pem(PEM_LABEL_PUBLIC, der::pem::LineEnding::LF))
+            .map_err(|_| Self::encode_error())
+    }
+
+    pub fn to_der(&self) -> Result<Vec<u8>, KeyError> {
+        self.inner
+            .to_pkcs8v1()
+            .map(|der| der.as_ref().to_vec())
+            .map_err(|_| Self::encode_error())
+    }
+
+    pub fn to_public_der(&self) -> Result<Vec<u8>, KeyError> {
+        AsDer::<PublicKeyX509Der>::as_der(self.inner.public_key())
+            .map(|der| der.as_ref().to_vec())
+            .map_err(|_| Self::encode_error())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ED25519_PEM: &str = include_str!("../tests/fixtures/ed25519.pem");
+
+    #[test]
+    fn test_ed25519_public_key_matches_rfc8037() {
+        // The fixture is the example key from RFC 8037 appendix A
+        let key = Ed25519PrivateKey::from_pem(ED25519_PEM).expect("Failed to load key");
+        let der = key.to_public_der().expect("Failed to export public key");
+
+        assert_eq!(
+            base64url::encode(&der[der.len() - 32..]),
+            "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+        );
+    }
+
+    #[test]
+    fn test_ed25519_pem_roundtrip() {
+        let key = Ed25519PrivateKey::generate().expect("Failed to generate key");
+        let pem = key.to_pem().expect("Failed to export key");
+        let loaded = Ed25519PrivateKey::from_pem(&pem).expect("Failed to load key");
+
+        assert!(pem.starts_with("-----BEGIN PRIVATE KEY-----"));
+        assert_eq!(loaded.to_der().unwrap(), key.to_der().unwrap());
+        assert_eq!(
+            loaded.to_public_pem().unwrap(),
+            key.to_public_pem().unwrap()
+        );
+
+        let public_pem = key.to_public_pem().unwrap();
+        assert!(public_pem.starts_with("-----BEGIN PUBLIC KEY-----"));
+        assert!(matches!(
+            Ed25519PrivateKey::from_pem(&public_pem),
+            Err(KeyError::FailedToDecode { .. })
+        ));
+    }
+
+    #[test]
+    fn test_key_types_reject_each_other() {
+        let rsa = include_str!("../tests/fixtures/rsa_2048.pem");
+        let ecdsa = include_str!("../tests/fixtures/ecdsa_p256.pem");
+
+        for pem in [rsa, ecdsa, "not a valid pem"] {
+            assert!(matches!(
+                Ed25519PrivateKey::from_pem(pem),
+                Err(KeyError::FailedToDecode { .. })
+            ));
+        }
+        assert!(RsaPrivateKey::from_pem(ED25519_PEM).is_err());
+        assert!(EcdsaPrivateKey::from_pem(ED25519_PEM).is_err());
+    }
+
+    #[test]
+    fn test_ed25519_from_pem_validates_size() {
+        assert!(matches!(
+            Ed25519PrivateKey::from_pem(&"x".repeat(65 * 1024)),
+            Err(KeyError::FileTooLarge { .. })
+        ));
+    }
 
     #[test]
     fn test_from_pem_validates_size() {
