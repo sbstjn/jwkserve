@@ -30,6 +30,38 @@ use include_dir::{include_dir, Dir};
 #[cfg(not(feature = "headless"))]
 static WEBSITE_DIR: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/website");
 
+/// Hostname of the public instance, the only one operated by the publisher
+#[cfg(not(feature = "headless"))]
+const PUBLIC_HOST: &str = "jwkserve.com";
+
+/// Footer links to the publisher's legal pages
+#[cfg(not(feature = "headless"))]
+const LEGAL_LINKS: &str = r##"<p style="margin-top: 0.5rem;">
+                    <a href="https://sbstjn.com/legal/privacy" target="_blank" style="color: #a8d5ff; text-decoration: none; transition: color 0.2s;" onmouseover="this.style.color='#c5a3ff'" onmouseout="this.style.color='#a8d5ff'">Privacy</a>
+                    <span style="opacity: 0.3; margin: 0 0.75rem;">•</span>
+                    <a href="https://sbstjn.com/legal/publisher" target="_blank" style="color: #a8d5ff; text-decoration: none; transition: color 0.2s;" onmouseover="this.style.color='#c5a3ff'" onmouseout="this.style.color='#a8d5ff'">Publisher Information</a>
+                </p>"##;
+
+/// Legal links markup for the public instance, empty for every other issuer
+#[cfg(not(feature = "headless"))]
+fn legal_links(issuer: &str) -> &'static str {
+    match url::Url::parse(issuer) {
+        Ok(url) if url.host_str() == Some(PUBLIC_HOST) => LEGAL_LINKS,
+        _ => "",
+    }
+}
+
+#[cfg(not(feature = "headless"))]
+fn render_index(issuer: &str) -> String {
+    const TEMPLATE: &str = include_str!("../website/index.html");
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+    TEMPLATE
+        .replace("{{ISSUER}}", issuer)
+        .replace("{{VERSION}}", VERSION)
+        .replace("<!-- {{LEGAL_LINKS}} -->", legal_links(issuer))
+}
+
 /// Cryptographic key wrapper for unified storage
 #[derive(Clone, Debug)]
 pub enum CryptoKey {
@@ -123,14 +155,7 @@ impl ServerState {
         }));
 
         #[cfg(not(feature = "headless"))]
-        let cached_html = {
-            const TEMPLATE: &str = include_str!("../website/index.html");
-            const VERSION: &str = env!("CARGO_PKG_VERSION");
-            let html = TEMPLATE
-                .replace("{{ISSUER}}", &issuer)
-                .replace("{{VERSION}}", VERSION);
-            Arc::from(html.as_str())
-        };
+        let cached_html = Arc::from(render_index(&issuer));
 
         Self {
             issuer,
@@ -364,5 +389,52 @@ async fn sign_with_algorithm(
             })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(all(test, not(feature = "headless")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_render_index_public_host_has_legal_links() {
+        for issuer in [
+            "https://jwkserve.com",
+            "http://jwkserve.com:3000",
+            "https://JWKServe.com",
+        ] {
+            let html = render_index(issuer);
+
+            for (url, label) in [
+                ("https://sbstjn.com/legal/privacy", "Privacy"),
+                (
+                    "https://sbstjn.com/legal/publisher",
+                    "Publisher Information",
+                ),
+            ] {
+                let link = html
+                    .lines()
+                    .find(|line| line.contains(url))
+                    .unwrap_or_else(|| panic!("missing {url} for {issuer}"));
+                assert!(link.contains(&format!(">{label}</a>")));
+            }
+            assert!(!html.contains("{{LEGAL_LINKS}}"));
+        }
+    }
+
+    #[test]
+    fn test_render_index_other_hosts_have_no_legal_links() {
+        for issuer in [
+            "http://localhost:3000",
+            "https://www.jwkserve.com",
+            "https://jwkserve.com.example.org",
+            "https://example.org/jwkserve.com",
+            "not a url",
+        ] {
+            let html = render_index(issuer);
+
+            assert!(!html.contains("sbstjn.com/legal"), "links for {issuer}");
+            assert!(!html.contains("{{LEGAL_LINKS}}"));
+        }
     }
 }
