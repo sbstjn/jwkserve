@@ -155,10 +155,19 @@
         }
 
         .algorithm-select select {
-            padding: 0.625rem 1rem;
-            border: 1.5px solid rgba(197, 163, 255, 0.3);
+            appearance: none;
+            -webkit-appearance: none;
+            color-scheme: dark;
+            height: 2.5rem;
+            padding: 0 2.5rem 0 1rem;
+            border: 1px solid rgba(197, 163, 255, 0.3);
             border-radius: 0.5rem;
-            background: rgba(197, 163, 255, 0.1);
+            background-color: rgba(197, 163, 255, 0.1);
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23c5a3ff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+            background-repeat: no-repeat;
+            background-position: right 0.875rem center;
+            background-size: 0.75rem;
+            font-family: inherit;
             font-size: 0.875rem;
             color: #e8e8f0;
             cursor: pointer;
@@ -168,7 +177,7 @@
 
         .algorithm-select select:hover {
             border-color: rgba(197, 163, 255, 0.5);
-            background: rgba(197, 163, 255, 0.15);
+            background-color: rgba(197, 163, 255, 0.15);
         }
 
         .algorithm-select select:focus {
@@ -183,6 +192,7 @@
             display: flex;
             align-items: center;
             gap: 0.5rem;
+            min-height: 2.5rem;
             padding: 0.5rem 1rem;
             background: rgba(255, 255, 255, 0.05);
             border-radius: 0.5rem;
@@ -461,9 +471,46 @@
         }
 
         .footer-content {
-            text-align: center;
-            color: #6b6b7a;
+            display: flex;
+            flex-direction: column;
+            gap: 1.5rem;
+            color: #a8a8b8;
             font-size: 0.875rem;
+        }
+
+        .footer-bar {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 1rem 2rem;
+            padding-top: 1.5rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        .footer-links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem 1.75rem;
+        }
+
+        .footer-links a {
+            color: #a8d5ff;
+            text-decoration: none;
+            transition: color 0.2s;
+        }
+
+        .footer-links a:hover,
+        .footer-links a:focus-visible {
+            color: #c5a3ff;
+            text-decoration: underline;
+            text-underline-offset: 0.25rem;
+        }
+
+        .footer-version {
+            color: #8a8a9a;
+            font-size: 0.8125rem;
+            font-variant-numeric: tabular-nums;
         }
 
         .footer-content code {
@@ -615,13 +662,13 @@
         <div class="container">
             <div class="footer-content">
                 <p>All token generation happens server-side. Your claims are sent to <code>{{ISSUER}}</code> for signing.</p>
-                <p style="margin-top: 1rem;">
-                    <a href="https://github.com/sbstjn/jwkserve" target="_blank" style="color: #a8d5ff; text-decoration: none; font-weight: 500; transition: color 0.2s;" onmouseover="this.style.color='#c5a3ff'" onmouseout="this.style.color='#a8d5ff'">GitHub Repository</a>
-                    <span style="opacity: 0.3; margin: 0 0.75rem;">•</span>
-                    <a href="https://sbstjn.com" target="_blank" style="color: #a8d5ff; text-decoration: none; transition: color 0.2s;" onmouseover="this.style.color='#c5a3ff'" onmouseout="this.style.color='#a8a8b8'">by sbstjn.com</a>
-                </p>
-                <!-- {{LEGAL_LINKS}} -->
-                <p style="margin-top: 0.5rem; opacity: 0.5;">v{{VERSION}}</p>
+                <div class="footer-bar">
+                    <nav class="footer-links" aria-label="Footer">
+                        <a href="https://github.com/sbstjn/jwkserve" target="_blank">GitHub Repository</a>
+                        <!-- {{PUBLISHER_LINKS}} -->
+                    </nav>
+                    <span class="footer-version">v{{VERSION}}</span>
+                </div>
             </div>
         </div>
     </footer>

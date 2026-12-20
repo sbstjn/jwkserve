@@ -36,18 +36,19 @@ const PUBLIC_HOST: &str = "jwkserve.com";
 
 /// Footer links to the publisher's legal pages
 #[cfg(not(feature = "headless"))]
-const LEGAL_LINKS: &str = r##"<p style="margin-top: 0.5rem;">
-                    <a href="https://sbstjn.com/legal/privacy" target="_blank" style="color: #a8d5ff; text-decoration: none; transition: color 0.2s;" onmouseover="this.style.color='#c5a3ff'" onmouseout="this.style.color='#a8d5ff'">Privacy</a>
-                    <span style="opacity: 0.3; margin: 0 0.75rem;">•</span>
-                    <a href="https://sbstjn.com/legal/publisher" target="_blank" style="color: #a8d5ff; text-decoration: none; transition: color 0.2s;" onmouseover="this.style.color='#c5a3ff'" onmouseout="this.style.color='#a8d5ff'">Publisher Information</a>
-                </p>"##;
+const LEGAL_LINKS: &str = r#"<a href="https://sbstjn.com/legal/privacy" target="_blank">Privacy</a>
+                        <a href="https://sbstjn.com/legal/publisher" target="_blank">Publisher Information</a>"#;
 
-/// Legal links markup for the public instance, empty for every other issuer
+/// Footer link to the author, shown where the legal pages do not apply
 #[cfg(not(feature = "headless"))]
-fn legal_links(issuer: &str) -> &'static str {
+const AUTHOR_LINK: &str = r#"<a href="https://sbstjn.com" target="_blank">by sbstjn.com</a>"#;
+
+/// Legal links for the public instance, the author link for every other issuer
+#[cfg(not(feature = "headless"))]
+fn publisher_links(issuer: &str) -> &'static str {
     match url::Url::parse(issuer) {
         Ok(url) if url.host_str() == Some(PUBLIC_HOST) => LEGAL_LINKS,
-        _ => "",
+        _ => AUTHOR_LINK,
     }
 }
 
@@ -59,7 +60,7 @@ fn render_index(issuer: &str) -> String {
     TEMPLATE
         .replace("{{ISSUER}}", issuer)
         .replace("{{VERSION}}", VERSION)
-        .replace("<!-- {{LEGAL_LINKS}} -->", legal_links(issuer))
+        .replace("<!-- {{PUBLISHER_LINKS}} -->", publisher_links(issuer))
 }
 
 /// Cryptographic key wrapper for unified storage
@@ -418,7 +419,8 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing {url} for {issuer}"));
                 assert!(link.contains(&format!(">{label}</a>")));
             }
-            assert!(!html.contains("{{LEGAL_LINKS}}"));
+            assert!(!html.contains(AUTHOR_LINK), "author link for {issuer}");
+            assert!(!html.contains("{{PUBLISHER_LINKS}}"));
         }
     }
 
@@ -434,7 +436,8 @@ mod tests {
             let html = render_index(issuer);
 
             assert!(!html.contains("sbstjn.com/legal"), "links for {issuer}");
-            assert!(!html.contains("{{LEGAL_LINKS}}"));
+            assert!(html.contains(AUTHOR_LINK), "no author link for {issuer}");
+            assert!(!html.contains("{{PUBLISHER_LINKS}}"));
         }
     }
 }
