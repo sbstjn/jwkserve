@@ -15,7 +15,7 @@ use tower_http::{
 use tracing::Span;
 
 use crate::{
-    key::{EcdsaPrivateKey, RsaPrivateKey},
+    key::{EcdsaPrivateKey, Ed25519PrivateKey, RsaPrivateKey},
     KeySignAlgorithm,
 };
 use std::collections::HashMap;
@@ -68,6 +68,7 @@ fn render_index(issuer: &str) -> String {
 pub enum CryptoKey {
     Rsa(Arc<RsaPrivateKey>),
     Ecdsa(Arc<EcdsaPrivateKey>),
+    Ed25519(Arc<Ed25519PrivateKey>),
 }
 
 impl CryptoKey {
@@ -79,6 +80,7 @@ impl CryptoKey {
         match self {
             CryptoKey::Rsa(key) => key.sign_jwt(claims, algorithm),
             CryptoKey::Ecdsa(key) => key.sign_jwt(claims, algorithm),
+            CryptoKey::Ed25519(key) => key.sign_jwt(claims, algorithm),
         }
     }
 }
@@ -102,6 +104,7 @@ impl ServerState {
         ecdsa_p256_key: EcdsaPrivateKey,
         ecdsa_p384_key: EcdsaPrivateKey,
         ecdsa_p521_key: EcdsaPrivateKey,
+        ed25519_key: Ed25519PrivateKey,
     ) -> Self {
         let issuer: Arc<str> = Arc::from(issuer.as_str());
         let jwks_uri = format!("{}/.well-known/jwks.json", issuer);
@@ -110,6 +113,7 @@ impl ServerState {
         let ecdsa_p256_arc = Arc::new(ecdsa_p256_key);
         let ecdsa_p384_arc = Arc::new(ecdsa_p384_key);
         let ecdsa_p521_arc = Arc::new(ecdsa_p521_key);
+        let ed25519_arc = Arc::new(ed25519_key);
 
         let mut key_map: HashMap<KeySignAlgorithm, CryptoKey> = HashMap::new();
 
@@ -134,6 +138,10 @@ impl ServerState {
             CryptoKey::Ecdsa(ecdsa_p521_arc.clone()),
         );
 
+        for alg in [KeySignAlgorithm::EdDSA, KeySignAlgorithm::Ed25519] {
+            key_map.insert(alg, CryptoKey::Ed25519(ed25519_arc.clone()));
+        }
+
         let jwk_keys: Vec<Value> = algorithms
             .iter()
             .map(|alg| match alg {
@@ -143,6 +151,7 @@ impl ServerState {
                 KeySignAlgorithm::ES256 => ecdsa_p256_arc.to_jwk(alg),
                 KeySignAlgorithm::ES384 => ecdsa_p384_arc.to_jwk(alg),
                 KeySignAlgorithm::ES512 => ecdsa_p521_arc.to_jwk(alg),
+                KeySignAlgorithm::EdDSA | KeySignAlgorithm::Ed25519 => ed25519_arc.to_jwk(alg),
             })
             .collect();
 
@@ -303,7 +312,7 @@ async fn openid_discovery(State(state): State<ServerState>) -> Json<Value> {
 /// Response is pre-computed at startup to avoid allocations on each request.
 ///
 /// Generates one JWK per configured algorithm, allowing the same key to be used
-/// with multiple signing algorithms (RS256, RS384, RS512).
+/// with multiple signing algorithms (RS256, RS384, RS512 or EdDSA, Ed25519).
 async fn jwks(State(state): State<ServerState>) -> Json<Value> {
     // Arc clone is cheap (just ref count increment)
     Json((*state.jwks_response).clone())
@@ -329,7 +338,8 @@ async fn sign_default(State(state): State<ServerState>, Json(claims): Json<Value
 /// JWT signing endpoint with explicit algorithm
 ///
 /// Accepts arbitrary JSON claims and returns a signed JWT using the specified algorithm.
-/// Uses standard JWT algorithm names (RS256, RS384, RS512, ES256, ES384, ES512).
+/// Uses standard JWT algorithm names (RS256, RS384, RS512, ES256, ES384, ES512,
+/// EdDSA, Ed25519).
 ///
 /// # Path Parameters
 /// * `algorithm` - JWT algorithm name (case-insensitive)

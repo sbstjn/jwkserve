@@ -13,6 +13,7 @@ use key::EcdsaCurve;
 pub enum KeyType {
     Rsa,
     Ecdsa,
+    Ed25519,
 }
 
 #[derive(ValueEnum, Clone, Debug, PartialEq, Eq, Hash)]
@@ -29,6 +30,12 @@ pub enum KeySignAlgorithm {
     ES384,
     #[value(name = "ES512")]
     ES512,
+    // Ed25519 signature under the name from RFC 8037, deprecated by RFC 9864
+    #[value(name = "EdDSA")]
+    EdDSA,
+    // Ed25519 signature under the fully specified name from RFC 9864
+    #[value(name = "Ed25519")]
+    Ed25519,
 }
 
 impl KeySignAlgorithm {
@@ -40,6 +47,8 @@ impl KeySignAlgorithm {
             Self::ES256 => "ES256",
             Self::ES384 => "ES384",
             Self::ES512 => "ES512",
+            Self::EdDSA => "EdDSA",
+            Self::Ed25519 => "Ed25519",
         }
     }
 
@@ -47,6 +56,7 @@ impl KeySignAlgorithm {
         match self {
             Self::RS256 | Self::RS384 | Self::RS512 => KeyType::Rsa,
             Self::ES256 | Self::ES384 | Self::ES512 => KeyType::Ecdsa,
+            Self::EdDSA | Self::Ed25519 => KeyType::Ed25519,
         }
     }
 
@@ -72,8 +82,10 @@ impl std::str::FromStr for KeySignAlgorithm {
             "ES256" => Ok(Self::ES256),
             "ES384" => Ok(Self::ES384),
             "ES512" => Ok(Self::ES512),
+            "EDDSA" => Ok(Self::EdDSA),
+            "ED25519" => Ok(Self::Ed25519),
             _ => Err(format!(
-                "Algorithm '{}' is not supported. Valid algorithms: RS256, RS384, RS512, ES256, ES384, ES512",
+                "Algorithm '{}' is not supported. Valid algorithms: RS256, RS384, RS512, ES256, ES384, ES512, EdDSA, Ed25519",
                 s
             )),
         }
@@ -104,6 +116,8 @@ mod tests {
         assert_eq!(format!("{}", KeySignAlgorithm::ES256), "ES256");
         assert_eq!(format!("{}", KeySignAlgorithm::ES384), "ES384");
         assert_eq!(format!("{}", KeySignAlgorithm::ES512), "ES512");
+        assert_eq!(format!("{}", KeySignAlgorithm::EdDSA), "EdDSA");
+        assert_eq!(format!("{}", KeySignAlgorithm::Ed25519), "Ed25519");
     }
 
     #[test]
@@ -114,6 +128,8 @@ mod tests {
         assert_eq!(KeySignAlgorithm::ES256.key_type(), KeyType::Ecdsa);
         assert_eq!(KeySignAlgorithm::ES384.key_type(), KeyType::Ecdsa);
         assert_eq!(KeySignAlgorithm::ES512.key_type(), KeyType::Ecdsa);
+        assert_eq!(KeySignAlgorithm::EdDSA.key_type(), KeyType::Ed25519);
+        assert_eq!(KeySignAlgorithm::Ed25519.key_type(), KeyType::Ed25519);
     }
 
     #[test]
@@ -124,6 +140,8 @@ mod tests {
         assert_eq!(KeySignAlgorithm::ES256.curve(), Some(EcdsaCurve::P256));
         assert_eq!(KeySignAlgorithm::ES384.curve(), Some(EcdsaCurve::P384));
         assert_eq!(KeySignAlgorithm::ES512.curve(), Some(EcdsaCurve::P521));
+        assert_eq!(KeySignAlgorithm::EdDSA.curve(), None);
+        assert_eq!(KeySignAlgorithm::Ed25519.curve(), None);
     }
 
     #[test]
@@ -158,6 +176,14 @@ mod tests {
         // Mixed case should work
         assert!("Rs256".parse::<KeySignAlgorithm>().is_ok());
         assert!("eS384".parse::<KeySignAlgorithm>().is_ok());
+
+        // Every algorithm parses from its own name in any case
+        for algorithm in KeySignAlgorithm::value_variants() {
+            let name = algorithm.as_str();
+            for input in [name.to_string(), name.to_lowercase(), name.to_uppercase()] {
+                assert_eq!(input.parse().as_ref(), Ok(algorithm), "{input}");
+            }
+        }
     }
 
     #[test]

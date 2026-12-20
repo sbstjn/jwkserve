@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::signature::{
     EcdsaVerificationAlgorithm, RsaParameters, RsaPublicKeyComponents, UnparsedPublicKey,
-    ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED, ECDSA_P521_SHA512_FIXED,
+    ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED, ECDSA_P521_SHA512_FIXED, ED25519,
     RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
     RSA_PSS_2048_8192_SHA256, RSA_PSS_2048_8192_SHA384, RSA_PSS_2048_8192_SHA512,
 };
@@ -83,6 +83,7 @@ enum Scheme {
         curve: &'static str,
         parameters: &'static EcdsaVerificationAlgorithm,
     },
+    Ed25519,
 }
 
 impl Scheme {
@@ -106,6 +107,7 @@ impl Scheme {
                 curve: "P-521",
                 parameters: &ECDSA_P521_SHA512_FIXED,
             },
+            "EdDSA" | "Ed25519" => Self::Ed25519,
             _ => return Err(VerifyError::UnsupportedAlgorithm(name.to_string())),
         })
     }
@@ -127,6 +129,8 @@ impl Scheme {
                 .concat();
                 UnparsedPublicKey::new(*parameters, point).verify(message, signature)
             }
+            Self::Ed25519 => UnparsedPublicKey::new(&ED25519, key_component(key, "x")?)
+                .verify(message, signature),
         }
         .map_err(|_| VerifyError::InvalidSignature)
     }
@@ -239,6 +243,10 @@ fn ensure_key_matches(key: &Value, algorithm: &str, scheme: &Scheme) -> Result<(
         Scheme::Ecdsa { curve, .. } => {
             ensure("kty", "EC")?;
             ensure("crv", curve)
+        }
+        Scheme::Ed25519 => {
+            ensure("kty", "OKP")?;
+            ensure("crv", "Ed25519")
         }
     }
 }
@@ -452,12 +460,13 @@ pub async fn handle_verify(args: &ArgsVerify) -> color_eyre::Result<()> {
 mod tests {
     use std::slice::from_ref;
 
+    use clap::ValueEnum;
     use serde_json::json;
 
     use super::*;
     use crate::{
-        key::{EcdsaPrivateKey, RsaPrivateKey},
-        KeySignAlgorithm::{self, ES256, ES384, ES512, RS256, RS384, RS512},
+        key::{EcdsaPrivateKey, Ed25519PrivateKey, RsaPrivateKey},
+        KeySignAlgorithm::{self, Ed25519, EdDSA, ES256, ES384, ES512, RS256, RS384, RS512},
     };
 
     const NOW: f64 = 1_000_000.0;
@@ -481,7 +490,15 @@ mod tests {
             ES256 => ecdsa(include_str!("../../tests/fixtures/ecdsa_p256.pem")),
             ES384 => ecdsa(include_str!("../../tests/fixtures/ecdsa_p384.pem")),
             ES512 => ecdsa(include_str!("../../tests/fixtures/ecdsa_p521.pem")),
-            _ => {
+            EdDSA | Ed25519 => {
+                let pem = include_str!("../../tests/fixtures/ed25519.pem");
+                let key = Ed25519PrivateKey::from_pem(pem).unwrap();
+                (
+                    key.sign_jwt(claims, algorithm).unwrap(),
+                    key.to_jwk(algorithm),
+                )
+            }
+            RS256 | RS384 | RS512 => {
                 let pem = include_str!("../../tests/fixtures/rsa_2048.pem");
                 let key = RsaPrivateKey::from_pem(pem).unwrap();
                 (
@@ -508,8 +525,8 @@ mod tests {
 
     #[test]
     fn test_all_algorithms_accept_valid_and_reject_tampered() {
-        for algorithm in [RS256, RS384, RS512, ES256, ES384, ES512] {
-            let (token, jwk) = sign(&algorithm, &json!({"sub": "a", "exp": NOW}));
+        for algorithm in KeySignAlgorithm::value_variants() {
+            let (token, jwk) = sign(algorithm, &json!({"sub": "a", "exp": NOW}));
             let keys = [jwk];
             assert_eq!(verify(&token, &keys, &ALL_CHECKS), Ok(()), "{algorithm}");
 
@@ -605,6 +622,13 @@ mod tests {
         let (token, mut jwk) = sign(&ES256, &json!({"exp": NOW}));
         jwk["crv"] = json!("P-384");
         assert_eq!(mismatch(&token, &jwk), "crv");
+
+        // EdDSA also covers Ed448, so the curve has to be checked
+        let (token, mut jwk) = sign(&EdDSA, &json!({"exp": NOW}));
+        jwk["crv"] = json!("Ed448");
+        assert_eq!(mismatch(&token, &jwk), "crv");
+        jwk["kty"] = json!("EC");
+        assert_eq!(mismatch(&token, &jwk), "kty");
     }
 
     #[test]

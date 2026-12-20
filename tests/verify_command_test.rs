@@ -4,10 +4,11 @@
 
 mod common;
 
+use clap::ValueEnum;
 use common::TestServer;
 use jwkserve::{
     commands::verify::{handle_verify, ArgsVerify},
-    KeySignAlgorithm::{ES256, ES384, ES512, RS256, RS384, RS512},
+    KeySignAlgorithm::{self, ES256},
 };
 use serde_json::json;
 
@@ -25,8 +26,8 @@ fn args(token: String) -> ArgsVerify {
 
 #[tokio::test]
 async fn test_verify_command_accepts_all_algorithms() {
-    let algorithms = vec![RS256, RS384, RS512, ES256, ES384, ES512];
-    let server = TestServer::spawn(2048, algorithms.clone())
+    let algorithms = KeySignAlgorithm::value_variants();
+    let server = TestServer::spawn(2048, algorithms.to_vec())
         .await
         .expect("Failed to spawn server");
 

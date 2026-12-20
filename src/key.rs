@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::utils::base64 as base64url;
-use crate::KeySignAlgorithm;
+use crate::{KeySignAlgorithm, KeyType};
 
 /// Maximum size for PEM-encoded keys (64KB)
 const MAX_PEM_SIZE: usize = 64 * 1024;
@@ -83,6 +83,38 @@ pub enum KeyError {
 
     #[error("failed to sign JWT: {0}")]
     FailedToSign(String),
+}
+
+/// Assemble a compact JWS for algorithms `jsonwebtoken` does not support
+fn encode_jwt(
+    claims: &Value,
+    algorithm: &KeySignAlgorithm,
+    kid: &str,
+    sign: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> Result<String, KeyError> {
+    let header = json!({
+        "alg": algorithm.as_str(),
+        "typ": "JWT",
+        "kid": kid
+    });
+
+    let header_json = serde_json::to_string(&header)
+        .map_err(|e| KeyError::FailedToSign(format!("header serialization: {}", e)))?;
+    let claims_json = serde_json::to_string(claims)
+        .map_err(|e| KeyError::FailedToSign(format!("claims serialization: {}", e)))?;
+
+    let signing_input = format!(
+        "{}.{}",
+        base64url::encode(header_json.as_bytes()),
+        base64url::encode(claims_json.as_bytes())
+    );
+    let signature = sign(signing_input.as_bytes());
+
+    Ok(format!(
+        "{}.{}",
+        signing_input,
+        base64url::encode(&signature)
+    ))
 }
 
 #[derive(Clone, Debug)]
@@ -500,38 +532,24 @@ impl EcdsaPrivateKey {
     }
 
     fn sign_jwt_es512(&self, claims: &Value) -> Result<String, KeyError> {
-        let kid = self.calculate_kid(&KeySignAlgorithm::ES512);
-
-        let header = json!({
-            "alg": "ES512",
-            "typ": "JWT",
-            "kid": kid
-        });
-
-        let header_json = serde_json::to_string(&header)
-            .map_err(|e| KeyError::FailedToSign(format!("header serialization: {}", e)))?;
-        let claims_json = serde_json::to_string(&claims)
-            .map_err(|e| KeyError::FailedToSign(format!("claims serialization: {}", e)))?;
-
-        let header_b64 = base64url::encode(header_json.as_bytes());
-        let claims_b64 = base64url::encode(claims_json.as_bytes());
-
-        let signing_input = format!("{}.{}", header_b64, claims_b64);
-
-        // Sign the raw message - the ECDSA signer internally handles SHA-512 hashing
-        // per RFC 7518 Section 3.4 (ES512 = ECDSA using P-521 and SHA-512)
-        let signature: P521Signature = match &self.inner {
-            EcdsaKey::P521(key) => key.sign(signing_input.as_bytes()),
-            _ => {
-                return Err(KeyError::FailedToSign(
-                    "P-521 key required for ES512".to_string(),
-                ))
-            }
+        let EcdsaKey::P521(key) = &self.inner else {
+            return Err(KeyError::FailedToSign(
+                "P-521 key required for ES512".to_string(),
+            ));
         };
+        let algorithm = KeySignAlgorithm::ES512;
 
-        let signature_b64 = base64url::encode(&signature.to_bytes());
-
-        Ok(format!("{}.{}", signing_input, signature_b64))
+        encode_jwt(
+            claims,
+            &algorithm,
+            &self.calculate_kid(&algorithm),
+            |message| {
+                // Sign the raw message - the ECDSA signer internally handles SHA-512 hashing
+                // per RFC 7518 Section 3.4 (ES512 = ECDSA using P-521 and SHA-512)
+                let signature: P521Signature = key.sign(message);
+                signature.to_bytes().to_vec()
+            },
+        )
     }
 
     fn calculate_kid(&self, alg: &KeySignAlgorithm) -> String {
@@ -666,6 +684,51 @@ impl Ed25519PrivateKey {
             .map(|der| der.as_ref().to_vec())
             .map_err(|_| Self::encode_error())
     }
+
+    pub fn sign_jwt(
+        &self,
+        claims: &Value,
+        algorithm: &KeySignAlgorithm,
+    ) -> Result<String, KeyError> {
+        if algorithm.key_type() != KeyType::Ed25519 {
+            return Err(KeyError::FailedToSign(
+                "unsupported algorithm for Ed25519 key".to_string(),
+            ));
+        }
+
+        encode_jwt(
+            claims,
+            algorithm,
+            &self.calculate_kid(algorithm),
+            |message| self.inner.sign(message).as_ref().to_vec(),
+        )
+    }
+
+    fn public_key_b64(&self) -> String {
+        base64url::encode(self.inner.public_key().as_ref())
+    }
+
+    /// Key ID from the RFC 7638 thumbprint, with the members RFC 8037 requires
+    fn calculate_kid(&self, alg: &KeySignAlgorithm) -> String {
+        let thumbprint_input = format!(
+            r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#,
+            self.public_key_b64()
+        );
+        let thumbprint = Sha256::digest(thumbprint_input.as_bytes());
+
+        format!("{}-{}", base64url::encode(&thumbprint), alg.as_ref())
+    }
+
+    pub fn to_jwk(&self, alg: &KeySignAlgorithm) -> Value {
+        json!({
+            "kty": "OKP",
+            "use": "sig",
+            "crv": "Ed25519",
+            "kid": self.calculate_kid(alg),
+            "alg": alg.as_ref(),
+            "x": self.public_key_b64()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -684,6 +747,37 @@ mod tests {
             base64url::encode(&der[der.len() - 32..]),
             "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
         );
+    }
+
+    #[test]
+    fn test_ed25519_jwk_matches_rfc8037() {
+        let key = Ed25519PrivateKey::from_pem(ED25519_PEM).expect("Failed to load key");
+
+        for algorithm in [KeySignAlgorithm::EdDSA, KeySignAlgorithm::Ed25519] {
+            assert_eq!(
+                key.to_jwk(&algorithm),
+                json!({
+                    "kty": "OKP",
+                    "use": "sig",
+                    "crv": "Ed25519",
+                    "kid": format!("kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k-{algorithm}"),
+                    "alg": algorithm.as_str(),
+                    "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn test_ed25519_rejects_other_algorithms() {
+        let key = Ed25519PrivateKey::from_pem(ED25519_PEM).expect("Failed to load key");
+
+        for algorithm in [KeySignAlgorithm::RS256, KeySignAlgorithm::ES256] {
+            assert!(matches!(
+                key.sign_jwt(&json!({}), &algorithm),
+                Err(KeyError::FailedToSign(_))
+            ));
+        }
     }
 
     #[test]

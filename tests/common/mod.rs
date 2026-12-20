@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use tokio::task::JoinHandle;
 
 use jwkserve::{
-    key::{EcdsaCurve, EcdsaPrivateKey, RsaPrivateKey},
+    key::{EcdsaCurve, EcdsaPrivateKey, Ed25519PrivateKey, RsaPrivateKey},
     router::{build_router, ServerState},
     KeySignAlgorithm,
 };
@@ -105,6 +105,8 @@ impl TestServer {
         let ecdsa_p384 = load_ecdsa_fixture_key(EcdsaCurve::P384)?;
         let ecdsa_p521 = load_ecdsa_fixture_key(EcdsaCurve::P521)?;
 
+        let ed25519 = Ed25519PrivateKey::from_pem(include_str!("../fixtures/ed25519.pem"))?;
+
         // Build router with state
         let state = ServerState::new(
             issuer.clone(),
@@ -113,6 +115,7 @@ impl TestServer {
             ecdsa_p256,
             ecdsa_p384,
             ecdsa_p521,
+            ed25519,
         );
         let router = build_router(state);
 
@@ -219,7 +222,7 @@ pub fn decode_jwt_header(token: &str) -> color_eyre::Result<jsonwebtoken::Header
     Ok(decode_header(token)?)
 }
 
-/// Verify a JWT token using jsonwebtoken (supports both RSA and ECDSA)
+/// Verify a JWT token using jsonwebtoken (supports RSA, ECDSA and EdDSA)
 #[allow(dead_code)]
 pub fn verify_token(
     token: &str,
@@ -248,6 +251,7 @@ pub fn verify_token(
         jsonwebtoken::Algorithm::RS512 => "RS512",
         jsonwebtoken::Algorithm::ES256 => "ES256",
         jsonwebtoken::Algorithm::ES384 => "ES384",
+        jsonwebtoken::Algorithm::EdDSA => "EdDSA",
         _ => {
             return Err(color_eyre::eyre::eyre!(
                 "Unsupported algorithm: {:?}",
@@ -309,6 +313,13 @@ pub fn verify_token(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| color_eyre::eyre::eyre!("Missing 'y' in EC key"))?;
             DecodingKey::from_ec_components(x, y)?
+        }
+        "OKP" => {
+            let x = key_json
+                .get("x")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| color_eyre::eyre::eyre!("Missing 'x' in OKP key"))?;
+            DecodingKey::from_ed_components(x)?
         }
         _ => return Err(color_eyre::eyre::eyre!("Unsupported key type: {}", kty)),
     };

@@ -3,11 +3,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use tracing::info;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 
 use crate::{
     errors::JWKServeError,
-    key::{EcdsaCurve, EcdsaPrivateKey, RsaPrivateKey},
+    key::{EcdsaCurve, EcdsaPrivateKey, Ed25519PrivateKey, RsaPrivateKey},
     router::{build_router, ServerState},
     KeySignAlgorithm,
 };
@@ -84,12 +84,14 @@ fn validate_bind_address(addr: &str) -> color_eyre::Result<IpAddr> {
 struct KeyCollection {
     rsa: Option<RsaPrivateKey>,
     ecdsa: HashMap<EcdsaCurve, EcdsaPrivateKey>,
+    ed25519: Option<Ed25519PrivateKey>,
 }
 
 fn load_keys(paths: &[PathBuf]) -> color_eyre::Result<KeyCollection> {
     let mut collection = KeyCollection {
         rsa: None,
         ecdsa: HashMap::new(),
+        ed25519: None,
     };
 
     for path in paths {
@@ -119,8 +121,19 @@ fn load_keys(paths: &[PathBuf]) -> color_eyre::Result<KeyCollection> {
             continue;
         }
 
+        if let Ok(key) = Ed25519PrivateKey::from_pem_file(path) {
+            info!("Loaded Ed25519 key from {:?}", path);
+            if collection.ed25519.is_some() {
+                return Err(color_eyre::eyre::eyre!(
+                    "Multiple Ed25519 keys provided - only one Ed25519 key is supported"
+                ));
+            }
+            collection.ed25519 = Some(key);
+            continue;
+        }
+
         return Err(color_eyre::eyre::eyre!(
-            "Failed to load key from {:?}: not a valid RSA or ECDSA (P-256, P-384, P-521) key",
+            "Failed to load key from {:?}: not a valid RSA, ECDSA (P-256, P-384, P-521) or Ed25519 key",
             path
         ));
     }
@@ -141,14 +154,7 @@ pub async fn handle_serve(args: &ArgsServe) -> color_eyre::Result<()> {
     };
 
     let algorithms = if args.algorithms.is_empty() {
-        &[
-            KeySignAlgorithm::RS256,
-            KeySignAlgorithm::RS384,
-            KeySignAlgorithm::RS512,
-            KeySignAlgorithm::ES256,
-            KeySignAlgorithm::ES384,
-            KeySignAlgorithm::ES512,
-        ][..]
+        KeySignAlgorithm::value_variants()
     } else {
         &args.algorithms[..]
     };
@@ -166,6 +172,9 @@ pub async fn handle_serve(args: &ArgsServe) -> color_eyre::Result<()> {
     let log_p521 = algorithms
         .iter()
         .any(|alg| alg.curve() == Some(EcdsaCurve::P521));
+    let log_ed25519 = algorithms
+        .iter()
+        .any(|alg| alg.key_type() == KeyType::Ed25519);
 
     let rsa_key = if let Some(key) = collection.rsa.take() {
         key
@@ -203,6 +212,15 @@ pub async fn handle_serve(args: &ArgsServe) -> color_eyre::Result<()> {
         EcdsaPrivateKey::generate(EcdsaCurve::P521).map_err(JWKServeError::KeyError)?
     };
 
+    let ed25519_key = if let Some(key) = collection.ed25519.take() {
+        key
+    } else {
+        if log_ed25519 {
+            info!("Generating Ed25519 key");
+        }
+        Ed25519PrivateKey::generate().map_err(JWKServeError::KeyError)?
+    };
+
     let state = ServerState::new(
         issuer.clone(),
         algorithms.to_vec(),
@@ -210,6 +228,7 @@ pub async fn handle_serve(args: &ArgsServe) -> color_eyre::Result<()> {
         ecdsa_p256_key,
         ecdsa_p384_key,
         ecdsa_p521_key,
+        ed25519_key,
     );
     let router = build_router(state);
 
@@ -226,6 +245,33 @@ pub async fn handle_serve(args: &ArgsServe) -> color_eyre::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn test_load_keys_by_type() {
+        let keys = load_keys(&[
+            fixture("rsa_2048.pem"),
+            fixture("ecdsa_p256.pem"),
+            fixture("ed25519.pem"),
+        ])
+        .unwrap();
+
+        assert!(keys.rsa.is_some());
+        assert!(keys.ecdsa.contains_key(&EcdsaCurve::P256));
+        assert!(keys.ed25519.is_some());
+    }
+
+    #[test]
+    fn test_load_keys_rejects_second_ed25519_key() {
+        let path = fixture("ed25519.pem");
+        let error = load_keys(&[path.clone(), path]).err().unwrap();
+        assert!(error.to_string().contains("Multiple Ed25519 keys"));
+    }
 
     #[test]
     fn test_generate_issuer_localhost() {

@@ -1,11 +1,12 @@
 //! Algorithm-specific integration tests
 //!
-//! Validates that each of the 6 supported JWT algorithms (RS256/384/512, ES256/384/512)
+//! Validates that each of the 8 supported JWT algorithms (RS256/384/512, ES256/384/512, EdDSA, Ed25519)
 //! correctly signs tokens via HTTP endpoints and produces JWKS entries that enable
 //! signature verification. Uses fixture keys for deterministic testing.
 
 mod common;
 
+use clap::ValueEnum;
 use common::{decode_jwt_header, verify_token, TestServer};
 use jwkserve::KeySignAlgorithm;
 use serde_json::json;
@@ -252,6 +253,63 @@ async fn test_es512_sign_and_verify() {
     let claims: serde_json::Value =
         serde_json::from_slice(&claims_bytes).expect("Failed to parse claims");
     assert_eq!(claims.get("sub").unwrap(), "ecdsa-user-521");
+}
+
+#[tokio::test]
+async fn test_eddsa_sign_and_verify() {
+    let server = TestServer::spawn(2048, vec![KeySignAlgorithm::EdDSA])
+        .await
+        .expect("Failed to spawn server");
+
+    let claims = json!({"sub": "eddsa-user", "exp": 9999999999_i64});
+
+    let token = server
+        .sign_jwt(claims, Some("EdDSA"))
+        .await
+        .expect("Failed to sign with EdDSA");
+
+    let jwks = server.fetch_jwks().await.expect("Failed to fetch JWKS");
+
+    // Verified by jsonwebtoken, independent of this crate's own verification
+    let verified_claims = verify_token(&token, &jwks).expect("Failed to verify EdDSA token");
+
+    assert_eq!(
+        verified_claims.get("sub").expect("Missing sub claim"),
+        "eddsa-user"
+    );
+}
+
+#[tokio::test]
+async fn test_all_algorithms_published_in_jwks() {
+    // The same list `serve` uses when no --algorithm is given
+    let algorithms = KeySignAlgorithm::value_variants();
+    let server = TestServer::spawn(2048, algorithms.to_vec())
+        .await
+        .expect("Failed to spawn server");
+
+    let jwks = server.fetch_jwks().await.expect("Failed to fetch JWKS");
+    let keys = jwks["keys"].as_array().expect("Keys is not an array");
+
+    let published: Vec<_> = keys.iter().filter_map(|key| key["alg"].as_str()).collect();
+    assert_eq!(
+        published,
+        ["RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA", "Ed25519"]
+    );
+
+    let mut kids: Vec<_> = keys.iter().filter_map(|key| key["kid"].as_str()).collect();
+    kids.sort_unstable();
+    kids.dedup();
+    assert_eq!(kids.len(), keys.len(), "every key needs its own kid");
+
+    // Both Ed25519 names share one key, which has no 'y' and exposes no 'd'
+    let (eddsa, ed25519) = (&keys[6], &keys[7]);
+    assert_eq!(eddsa["x"], ed25519["x"]);
+    for key in [eddsa, ed25519] {
+        assert_eq!(key["kty"], "OKP");
+        assert_eq!(key["crv"], "Ed25519");
+        assert!(key.get("y").is_none());
+        assert!(key.get("d").is_none());
+    }
 }
 
 #[tokio::test]
