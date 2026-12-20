@@ -183,6 +183,7 @@ impl TestServer {
     }
 
     /// Fetch JWKS from the server
+    #[allow(dead_code)]
     pub async fn fetch_jwks(&self) -> color_eyre::Result<serde_json::Value> {
         let url = format!("{}/.well-known/jwks.json", self.base_url);
         let jwks = reqwest::get(&url).await?.json().await?;
@@ -219,6 +220,7 @@ pub fn decode_jwt_header(token: &str) -> color_eyre::Result<jsonwebtoken::Header
 }
 
 /// Verify a JWT token using jsonwebtoken (supports both RSA and ECDSA)
+#[allow(dead_code)]
 pub fn verify_token(
     token: &str,
     jwks: &serde_json::Value,
