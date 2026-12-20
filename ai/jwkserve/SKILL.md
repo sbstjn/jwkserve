@@ -33,7 +33,7 @@ Use a single configurable base URL (env var or constant) in code; substitute for
 | `/sign` | POST | Sign JSON claims with RS256; body = arbitrary JSON object |
 | `/sign/{algorithm}` | POST | Sign with given algorithm (see below) |
 
-**Algorithms** (path parameter case-insensitive): RS256, RS384, RS512, ES256, ES384, ES512.
+**Algorithms** (path parameter case-insensitive): RS256, RS384, RS512, ES256, ES384, ES512, EdDSA, Ed25519. `EdDSA` and `Ed25519` use the same Ed25519 key; `Ed25519` is the current name (RFC 9864), `EdDSA` the older one that more JWT libraries support.
 
 **Sign request**: `Content-Type: application/json`. Body: any JSON object (JWT claims). If `iss` is omitted, the server sets it to the server issuer URL.
 
@@ -61,7 +61,7 @@ Example response: `{"issuer":"https://jwkserve.com","jwks_uri":"https://jwkserve
 curl -s "https://jwkserve.com/.well-known/jwks.json"
 ```
 
-Returns a `keys` array of JWK objects (e.g. `kty`, `alg`, `kid`, `n`, `e` for RSA).
+Returns a `keys` array of JWK objects (e.g. `kty`, `alg`, `kid`, `n`, `e` for RSA; `crv`, `x` for Ed25519).
 
 ### Sign (default RS256)
 

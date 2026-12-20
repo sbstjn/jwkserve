@@ -57,8 +57,9 @@ INFO Generating new RSA-2048 key
 INFO Generating ECDSA P-256 key
 INFO Generating ECDSA P-384 key
 INFO Generating ECDSA P-521 key
+INFO Generating Ed25519 key
 INFO Server listening on 127.0.0.1:3000 for issuer http://127.0.0.1:3000
-INFO Supported algorithms: [RS256, RS384, RS512, ES256, ES384, ES512]
+INFO Supported algorithms: [RS256, RS384, RS512, ES256, ES384, ES512, EdDSA, Ed25519]
 ```
 
 or use the provided Docker container:
@@ -75,8 +76,9 @@ INFO Generating new RSA-2048 key
 INFO Generating ECDSA P-256 key
 INFO Generating ECDSA P-384 key
 INFO Generating ECDSA P-521 key
+INFO Generating Ed25519 key
 INFO Server listening on 0.0.0.0:3000 for issuer http://localhost:3000
-INFO Supported algorithms: [RS256, RS384, RS512, ES256, ES384, ES512]
+INFO Supported algorithms: [RS256, RS384, RS512, ES256, ES384, ES512, EdDSA, Ed25519]
 ```
 
 Now you're ready to generate valid JWT access tokens! Here's how:
@@ -138,8 +140,14 @@ $ > jwkserve keygen --type rsa --size 2048 --output rsa.pem
 # Generate ECDSA key (curves: 256, 384, 521)
 $ > jwkserve keygen --type ecdsa --curve 256 --output ecdsa.pem
 
+# Generate Ed25519 key
+$ > jwkserve keygen --type ed25519 --output ed25519.pem
+
 # Use pre-generated key (instant startup)
 $ > jwkserve serve --key rsa.pem
+
+# Use one key per type
+$ > jwkserve serve --key rsa.pem --key ecdsa.pem --key ed25519.pem
 ```
 
 For development, test fixtures are available:
@@ -150,7 +158,7 @@ $ > jwkserve serve --key tests/fixtures/example_2048.pem
 
 ### Supported Algorithms
 
-All six JWT signing algorithms are supported by default:
+All eight JWT signing algorithms are supported by default:
 
 | Algorithm | Type | Curve/Size | Endpoint |
 |-----------|------|------------|----------|
@@ -160,6 +168,10 @@ All six JWT signing algorithms are supported by default:
 | **ES256** | ECDSA | P-256 | `/sign/ES256` |
 | **ES384** | ECDSA | P-384 | `/sign/ES384` |
 | **ES512** | ECDSA | P-521 | `/sign/ES512` |
+| **EdDSA** | EdDSA | Ed25519 | `/sign/EdDSA` |
+| **Ed25519** | EdDSA | Ed25519 | `/sign/Ed25519` |
+
+`EdDSA` and `Ed25519` create the same kind of signature with the same key; only the `alg` and `kid` header values differ. [RFC 9864](https://www.rfc-editor.org/rfc/rfc9864) deprecates the name `EdDSA` in favour of `Ed25519`, but more JWT libraries support the older name. Use the one your library accepts.
 
 By default, all algorithms are enabled and exposed in JWKS. Configure specific algorithms:
 
